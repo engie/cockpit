@@ -4,19 +4,49 @@ Tailscale SSO authentication for Cockpit - standalone package
 
 ## Overview
 
-This package enables Cockpit to authenticate users via Tailscale SSO when running behind Tailscale Serve, without requiring changes to cockpit-ws core.
+This package enables Cockpit to authenticate users via Tailscale SSO without requiring changes to cockpit-ws core.
 
-## Architecture
+## Quick Start (Recommended: tsnet)
+
+**Easiest and most secure method:**
+
+```bash
+# Install
+dnf install cockpit-auth-tailscale-tsnet
+
+# Start the service
+systemctl enable --now cockpit-tsnet-proxy
+
+# Authorize the node (check logs for auth URL)
+journalctl -u cockpit-tsnet-proxy -f
+
+# Access Cockpit at: https://cockpit.your-tailnet.ts.net
+```
+
+**Done!** No additional configuration needed.
+
+## Architecture Options
+
+### Option 1: tsnet Proxy (✨ RECOMMENDED)
 
 ```
-Tailscale Serve (adds Tailscale-User-Login header)
-    ↓
-nginx/proxy (converts to Authorization: Tailscale-SSO header)
-    ↓
-cockpit-ws (configured with [tailscale-sso] auth)
-    ↓
-cockpit-auth-tailscale (maps user to local account)
+User → tsnet Proxy (Tailscale node) → cockpit-ws
 ```
+
+- ✅ Easiest setup - just one service
+- ✅ Most secure - cryptographically verified identities
+- ✅ No Tailscale Serve config needed
+- ✅ Proxy becomes a Tailscale node
+
+### Option 2: Simple Proxy with Tailscale Serve
+
+```
+User → Tailscale Serve → Simple Proxy → cockpit-ws
+```
+
+- Uses Tailscale Serve to add headers
+- Simple reverse proxy converts headers
+- Requires Tailscale Serve configuration
 
 ## Package Contents
 

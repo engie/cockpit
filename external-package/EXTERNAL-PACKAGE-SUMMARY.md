@@ -9,38 +9,74 @@ Yes! The Tailscale SSO functionality **can be packaged as a separate RPM** outsi
 ```
 cockpit-auth-tailscale/
 ├── cockpit-auth-tailscale          # Auth command (Python)
-├── tailscale-cockpit-proxy.go      # Optional proxy (Go)
+├── cockpit-tsnet-proxy.go          # tsnet proxy (RECOMMENDED)
+├── tailscale-cockpit-proxy.go      # Simple proxy (alternative)
 ├── conf.d/
 │   └── 50-tailscale-sso.conf       # Cockpit configuration
 ├── systemd/
-│   └── tailscale-cockpit-proxy.service
+│   ├── cockpit-tsnet-proxy.service      # For tsnet method
+│   └── tailscale-cockpit-proxy.service  # For Serve method
 ├── patches/
 │   └── 001-tailscale-header-support.patch  # Optional cockpit-ws patch
-├── cockpit-auth-tailscale.spec     # RPM spec
+├── cockpit-auth-tailscale.spec     # RPM spec (3 subpackages)
 ├── README.md                       # Overview
-└── SETUP.md                        # Setup guide
+├── SETUP.md                        # Setup guide
+└── TSNET-APPROACH.md               # tsnet detailed documentation
 ```
 
-## Three Deployment Options
+## Deployment Options
 
-### Option 1: Standalone with Proxy (✅ Recommended for External Package)
+### Option 1: tsnet Proxy (✨ **RECOMMENDED**)
 
 **Architecture:**
 ```
-Tailscale Serve → tailscale-cockpit-proxy (Go) → cockpit-ws
+User → tsnet Proxy (Tailscale node) → cockpit-ws
+```
+
+**Advantages:**
+- ✅ **Easiest setup** - Just start one service
+- ✅ **Most secure** - Cryptographically verified identities via Tailscale WhoIs API
+- ✅ **No Tailscale Serve config** - Proxy joins tailnet directly as a node
+- ✅ **Zero cockpit-ws modifications**
+- ✅ **Direct Tailscale integration** - Full API access
+- ✅ **Better logging** - Direct access to connection metadata
+
+**What's in the package:**
+- `cockpit-auth-tailscale` - Python auth command
+- `cockpit-tsnet-proxy` - tsnet-based proxy
+- Systemd service for the proxy
+- Configuration files
+
+**User installation:**
+```bash
+dnf install cockpit-auth-tailscale-tsnet
+systemctl enable --now cockpit-tsnet-proxy
+# On first start, authorize the node (check logs for URL)
+# Access at: https://cockpit.your-tailnet.ts.net
+```
+
+**This is the best option for a standalone package.**
+
+**Why tsnet is better:**
+- Proxy becomes a Tailscale node with its own identity
+- User identity is obtained directly from Tailscale control plane
+- No intermediary (Tailscale Serve) needed
+- Cannot be spoofed - backed by WireGuard crypto
+- See [TSNET-APPROACH.md](./TSNET-APPROACH.md) for detailed comparison
+
+---
+
+### Option 2: Simple Proxy with Tailscale Serve
+
+**Architecture:**
+```
+User → Tailscale Serve → tailscale-cockpit-proxy → cockpit-ws
 ```
 
 **Advantages:**
 - ✅ **Zero cockpit-ws modifications**
 - ✅ Clean, modular design
-- ✅ Easy to package and maintain separately
-- ✅ User just installs RPM and enables service
-
-**What's in the package:**
-- `cockpit-auth-tailscale` - Python auth command
-- `tailscale-cockpit-proxy` - Small Go reverse proxy
-- Systemd service for the proxy
-- Configuration files
+- ✅ Simple reverse proxy
 
 **User installation:**
 ```bash
@@ -49,11 +85,13 @@ systemctl enable --now tailscale-cockpit-proxy
 tailscale serve https / http://127.0.0.1:9091
 ```
 
-**This is the best option for a standalone package.**
+**Use this if:**
+- You don't want an extra node in your tailnet
+- You're already using Tailscale Serve for other services
 
 ---
 
-### Option 2: With Optional Patch
+### Option 3: With Optional Patch
 
 **Architecture:**
 ```
@@ -172,11 +210,11 @@ dnf install cockpit-auth-tailscale-proxy
 
 ### For End Users
 
-**Complete installation (proxy method):**
+**Complete installation (tsnet method - RECOMMENDED):**
 
 ```bash
 # 1. Install package
-dnf install cockpit-auth-tailscale-proxy
+dnf install cockpit-auth-tailscale-tsnet
 
 # 2. Configure user mapping
 cat > /etc/systemd/system/cockpit.service.d/tailscale-users.conf <<EOF
@@ -186,13 +224,15 @@ EOF
 
 # 3. Enable proxy
 systemctl daemon-reload
-systemctl enable --now tailscale-cockpit-proxy
+systemctl enable --now cockpit-tsnet-proxy
 
-# 4. Configure Tailscale Serve
-tailscale serve https / http://127.0.0.1:9091
+# 4. Authorize the node (one-time, check logs for URL)
+journalctl -u cockpit-tsnet-proxy -f
 
-# Done! Access Cockpit through Tailscale URL
+# Done! Access at: https://cockpit.your-tailnet.ts.net
 ```
+
+**No Tailscale Serve configuration needed!**
 
 ---
 
@@ -234,31 +274,36 @@ If upstreamed, the external package would require zero modifications to cockpit-
 
 ## Comparison Table
 
-| Aspect | Core Integration | External Package (with proxy) | External Package (with patch) |
-|--------|-----------------|-------------------------------|------------------------------|
-| Cockpit modifications | Required | **None** ✅ | Optional |
-| Installation | One package | Two packages | One or two packages |
-| Performance | Best | Tiny overhead | Best |
-| Maintenance | Coupled to Cockpit | Independent | Independent |
-| Flexibility | Less | **Most** ✅ | High |
-| User experience | Simple | Very simple | Simple |
+| Aspect | Core Integration | External (tsnet) | External (Simple Proxy) | External (with patch) |
+|--------|-----------------|------------------|------------------------|---------------------|
+| Cockpit modifications | Required | **None** ✅ | **None** ✅ | Optional |
+| Installation | One package | Two packages | Two packages | One or two |
+| Setup complexity | Medium | **Very easy** ✅ | Medium | Medium |
+| Security | Good | **Best** ✅ | Good | Good |
+| Performance | Best | Very good | Very good | Best |
+| Tailscale config | None | **None** ✅ | Serve required | Serve required |
+| Maintenance | Coupled | Independent | Independent | Independent |
+| Flexibility | Less | **Most** ✅ | High | High |
 
 ---
 
 ## Recommendation
 
-**For an external package, use Option 1 (proxy-based) as the primary/default installation method:**
+**For an external package, use Option 1 (tsnet) as the primary/default installation method:**
 
-1. Build RPM with both base and proxy subpackages
-2. Document proxy method as recommended approach
-3. Provide patch as alternative for advanced users
-4. Consider submitting patch upstream for future integration
+1. Build RPM with base + tsnet subpackage (+ optional simple proxy)
+2. Document tsnet method as recommended approach
+3. Provide simple proxy for users who don't want extra node
+4. Provide patch as alternative for advanced users
+5. Consider submitting patch upstream for future integration
 
 This gives users:
+- ✅ **Easiest setup** - one service, no Tailscale Serve config
+- ✅ **Most secure** - cryptographically verified identities
 - ✅ Zero-modification deployment
 - ✅ Clean separation from core
 - ✅ Easy to install and maintain
-- ✅ Option to integrate deeper if desired
+- ✅ Multiple integration options
 
 ---
 
@@ -268,29 +313,40 @@ This gives users:
 
 1. ✅ **Done** - Create package structure (this directory)
 2. ✅ **Done** - Write auth command
-3. ✅ **Done** - Write proxy
-4. ✅ **Done** - Write RPM spec
-5. ✅ **Done** - Write documentation
-6. **TODO** - Add LICENSE file
-7. **TODO** - Test on RHEL/Fedora
-8. **TODO** - Create GitHub repository
-9. **TODO** - Publish to Copr or similar
-10. **TODO** - Consider upstreaming patch
+3. ✅ **Done** - Write simple proxy
+4. ✅ **Done** - Write tsnet proxy
+5. ✅ **Done** - Write RPM spec (3 subpackages)
+6. ✅ **Done** - Write comprehensive documentation
+7. **TODO** - Add LICENSE file
+8. **TODO** - Test on RHEL/Fedora
+9. **TODO** - Create GitHub repository
+10. **TODO** - Publish to Copr or similar
+11. **TODO** - Consider upstreaming patch
 
 ### To Test:
 
 ```bash
-# Build and install locally
-rpmbuild -ba --define "with_proxy 1" cockpit-auth-tailscale.spec
+# Build both tsnet and simple proxy subpackages
+rpmbuild -ba --define "with_tsnet 1" --define "with_proxy 1" cockpit-auth-tailscale.spec
+
+# Install tsnet version (recommended)
 sudo dnf install ~/rpmbuild/RPMS/noarch/cockpit-auth-tailscale-*.rpm \
-                 ~/rpmbuild/RPMS/x86_64/cockpit-auth-tailscale-proxy-*.rpm
+                 ~/rpmbuild/RPMS/x86_64/cockpit-auth-tailscale-tsnet-*.rpm
 
-# Set up Tailscale Serve
-tailscale serve https / http://127.0.0.1:9091
+# Configure user mapping (optional)
+cat > /etc/systemd/system/cockpit.service.d/tailscale-users.conf <<EOF
+[Service]
+Environment='COCKPIT_TAILSCALE_USER_MAP={"user@example.com":"admin"}'
+EOF
 
-# Configure and test
-systemctl enable --now tailscale-cockpit-proxy
-# Access via Tailscale URL
+# Start and authorize
+systemctl daemon-reload
+systemctl enable --now cockpit-tsnet-proxy
+
+# Check logs for auth URL and authorize the node
+journalctl -u cockpit-tsnet-proxy -f
+
+# Access at: https://cockpit.your-tailnet.ts.net
 ```
 
 ---
@@ -299,10 +355,14 @@ systemctl enable --now tailscale-cockpit-proxy
 
 **Yes, this absolutely can and should be an external package!**
 
-The proxy-based approach provides:
-- Clean separation from Cockpit core
-- Zero modifications required
-- Easy packaging and distribution
-- Simple user installation
+The **tsnet-based approach** (recommended) provides:
+- ✨ **Easiest setup** - no Tailscale Serve configuration needed
+- 🔒 **Most secure** - cryptographically verified user identities
+- 🚀 **Clean separation** from Cockpit core
+- ⚡ **Zero modifications** required to cockpit-ws
+- 📦 **Easy packaging** and distribution
+- 👥 **Simple user installation** - one command to install, one to start
 
-The total external package is ~500 lines of code plus documentation, making it very maintainable and focused.
+Alternative approaches (simple proxy, nginx/HAProxy, or optional patch) provide flexibility for different deployment scenarios.
+
+The total external package is ~700 lines of code plus comprehensive documentation, making it very maintainable and focused.
