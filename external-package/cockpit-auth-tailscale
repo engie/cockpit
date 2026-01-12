@@ -1,0 +1,234 @@
+#!/usr/bin/python3
+# This file is part of Cockpit.
+#
+# Copyright (C) 2025 Red Hat, Inc.
+#
+# Cockpit is free software; you can redistribute it and/or modify it
+# under the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation; either version 2.1 of the License, or
+# (at your option) any later version.
+#
+# Cockpit is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public License
+# along with Cockpit; If not, see <https://www.gnu.org/licenses/>.
+
+# This command is meant to be used as an authentication command launched by
+# cockpit-ws when behind a Tailscale Serve proxy. It validates the
+# Tailscale-User-Login header and maps the Tailscale user to a local system
+# user. All communication with cockpit-ws happens on stdin and stdout using
+# the cockpit protocol.
+
+import base64
+import json
+import os
+import pwd
+import sys
+import time
+
+
+def usage():
+    print("usage:", sys.argv[0], "host", file=sys.stderr)
+    sys.exit(os.EX_USAGE)
+
+
+def send_frame(content):
+    """Send a cockpit protocol frame"""
+    data = json.dumps(content).encode()
+    os.write(1, str(len(data)).encode())
+    os.write(1, b"\n\n")
+    os.write(1, data)
+    os.write(1, b"\n")
+
+
+def send_auth_command(challenge, cookie=None):
+    """Request authorization from cockpit-ws"""
+    cmd = {
+        "command": "authorize",
+        "challenge": challenge
+    }
+    if cookie:
+        cmd["cookie"] = cookie
+    else:
+        cmd["cookie"] = f"tailscale{os.getpid()}{time.time()}"
+
+    send_frame(cmd)
+
+
+def send_problem_init(problem, message=None):
+    """Send an init frame with a problem"""
+    cmd = {
+        "command": "init",
+        "problem": problem
+    }
+    if message:
+        cmd["message"] = message
+
+    send_frame(cmd)
+
+
+def read_size(fd):
+    """Read the size prefix of a cockpit protocol frame"""
+    sep = b'\n'
+    size = 0
+    seen = 0
+
+    while True:
+        t = os.read(fd, 1)
+        if not t:
+            return 0
+        if t == sep:
+            break
+        size = (size * 10) + int(t)
+        seen = seen + 1
+        if seen > 7:
+            raise ValueError("Invalid frame: size too long")
+
+    return size
+
+
+def read_frame(fd):
+    """Read a cockpit protocol frame"""
+    size = read_size(fd)
+    if size == 0:
+        return None
+
+    data = b""
+    while size > 0:
+        d = os.read(fd, size)
+        size = size - len(d)
+        data += d
+
+    return data.decode()
+
+
+def read_auth_reply():
+    """Read the authorization reply from cockpit-ws"""
+    data = read_frame(0)  # Read from stdin
+    if not data:
+        raise ValueError("Did not receive authorization reply")
+
+    cmd = json.loads(data)
+    if cmd.get("command") != "authorize":
+        raise ValueError("Did not receive a valid authorize command")
+
+    return cmd
+
+
+def extract_tailscale_user(response):
+    """Extract Tailscale user from the authorization response"""
+    # The response should be in the format "Tailscale-SSO <base64-encoded-email>"
+    if not response or not isinstance(response, str):
+        return None
+
+    parts = response.split(' ', 1)
+    if len(parts) != 2 or parts[0] != "Tailscale-SSO":
+        return None
+
+    try:
+        tailscale_user = base64.b64decode(parts[1]).decode('utf-8')
+        return tailscale_user
+    except Exception:
+        return None
+
+
+def map_tailscale_to_local_user(tailscale_user):
+    """
+    Map a Tailscale user (email) to a local system user.
+
+    Mapping rules (in order of preference):
+    1. Environment variable COCKPIT_TAILSCALE_USER_MAP_<NORMALIZED_EMAIL> = local_user
+    2. Environment variable COCKPIT_TAILSCALE_USER_MAP = json map
+    3. Extract username from email (part before @)
+    4. Use tailscale_user as-is if it's a valid local user
+    """
+    # Try specific mapping environment variable
+    normalized = tailscale_user.upper().replace('@', '_AT_').replace('.', '_').replace('-', '_')
+    specific_map = os.environ.get(f"COCKPIT_TAILSCALE_USER_MAP_{normalized}")
+    if specific_map:
+        return specific_map
+
+    # Try general mapping from JSON
+    map_json = os.environ.get("COCKPIT_TAILSCALE_USER_MAP")
+    if map_json:
+        try:
+            user_map = json.loads(map_json)
+            if tailscale_user in user_map:
+                return user_map[tailscale_user]
+        except (json.JSONDecodeError, TypeError):
+            print(f"Warning: Invalid COCKPIT_TAILSCALE_USER_MAP JSON: {map_json}", file=sys.stderr)
+
+    # Extract username from email (before @)
+    if '@' in tailscale_user:
+        local_user = tailscale_user.split('@')[0]
+    else:
+        local_user = tailscale_user
+
+    # Validate that the user exists
+    try:
+        pwd.getpwnam(local_user)
+        return local_user
+    except KeyError:
+        # User doesn't exist, try original tailscale_user
+        try:
+            pwd.getpwnam(tailscale_user)
+            return tailscale_user
+        except KeyError:
+            return None
+
+
+def main(args):
+    if len(args) != 2:
+        usage()
+
+    host = args[1]
+
+    # Request authorization from cockpit-ws with wildcard challenge
+    # This will return the Tailscale-SSO authorization header
+    send_auth_command("*")
+
+    try:
+        reply = read_auth_reply()
+        response = reply.get("response")
+
+        if not response:
+            send_problem_init("authentication-unavailable",
+                            "No Tailscale authentication information provided")
+            return 1
+
+        # Extract Tailscale user from response
+        tailscale_user = extract_tailscale_user(response)
+        if not tailscale_user:
+            send_problem_init("authentication-failed",
+                            "Invalid Tailscale authentication format")
+            return 1
+
+        print(f"Tailscale user: {tailscale_user}", file=sys.stderr)
+
+        # Map to local user
+        local_user = map_tailscale_to_local_user(tailscale_user)
+        if not local_user:
+            send_problem_init("access-denied",
+                            f"Cannot map Tailscale user '{tailscale_user}' to a local system user")
+            return 1
+
+        print(f"Mapped to local user: {local_user}", file=sys.stderr)
+
+        # Start cockpit-session for the local user
+        # We use empty password authentication since Tailscale already authenticated the user
+        cockpit_session = os.environ.get("COCKPIT_SESSION_PATH", "/usr/libexec/cockpit-session")
+
+        os.execl(cockpit_session, cockpit_session, local_user, host)
+
+    except (ValueError, json.JSONDecodeError) as e:
+        send_problem_init("internal-error", str(e))
+        return 1
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
