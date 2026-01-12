@@ -158,6 +158,49 @@ the next section for details.
 See the [Certificate/smart card authentication guide](https://cockpit-project.org/guide/latest/cert-authentication.html)
 for details how to set this up.
 
+Tailscale SSO authentication
+-----------------------------
+When Cockpit is running behind a [Tailscale Serve](https://tailscale.com/kb/1312/serve)
+proxy, it can use Tailscale's identity headers for Single Sign-On (SSO) authentication.
+Tailscale Serve adds the `Tailscale-User-Login` header containing the authenticated
+user's email address from their Tailscale identity provider.
+
+To enable Tailscale SSO, configure cockpit.conf:
+
+```
+[tailscale-sso]
+command = /usr/libexec/cockpit-auth-tailscale
+timeout = 30
+```
+
+The `cockpit-auth-tailscale` command maps Tailscale users to local system users using
+these rules (in order of preference):
+
+1. Environment variable `COCKPIT_TAILSCALE_USER_MAP_<NORMALIZED_EMAIL>` = local_user
+   (email normalized: uppercase, @ becomes _AT_, . and - become _)
+2. Environment variable `COCKPIT_TAILSCALE_USER_MAP` = JSON mapping object
+3. Extract username from email (part before @)
+4. Use the Tailscale email as-is if it's a valid local user
+
+Example user mapping configurations:
+
+```bash
+# Map specific users via environment variables
+export COCKPIT_TAILSCALE_USER_MAP_ALICE_AT_EXAMPLE_COM=admin
+export COCKPIT_TAILSCALE_USER_MAP_BOB_AT_EXAMPLE_COM=bob
+
+# Or use JSON mapping
+export COCKPIT_TAILSCALE_USER_MAP='{"alice@example.com":"admin","bob@example.com":"bob"}'
+```
+
+**Security notes:**
+- Only enable this when Cockpit is exclusively accessible through Tailscale Serve
+- Tailscale headers are only set for traffic within the tailnet, not for public Funnel traffic
+- Your service should listen only on localhost to prevent header spoofing
+- Headers are not populated for traffic from tagged devices
+
+For more details, see [Tailscale Serve documentation](https://tailscale.com/kb/1312/serve).
+
 Actions
 -------
 

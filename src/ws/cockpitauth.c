@@ -341,7 +341,18 @@ cockpit_auth_steal_authorization (CockpitWebRequest *request,
   /* Avoid copying as it can contain passwords */
   GHashTable *headers = cockpit_web_request_get_headers (request);
   g_assert (headers != NULL);
-  if (g_hash_table_lookup_extended (headers, "Authorization", &key, (gpointer *)&line))
+
+  /* Check for Tailscale SSO headers first */
+  gchar *tailscale_user = g_hash_table_lookup (headers, "Tailscale-User-Login");
+  if (tailscale_user && cockpit_conf_string ("tailscale-sso", "action") != NULL)
+    {
+      /* Create a synthetic authorization header for Tailscale SSO */
+      gchar *encoded = g_base64_encode ((const guchar *)tailscale_user, strlen (tailscale_user));
+      line = g_strdup_printf ("Tailscale-SSO %s", encoded);
+      g_free (encoded);
+      g_debug ("Using Tailscale SSO authentication for user: %s", tailscale_user);
+    }
+  else if (g_hash_table_lookup_extended (headers, "Authorization", &key, (gpointer *)&line))
     {
       g_hash_table_steal (headers, "Authorization");
       g_free (key);

@@ -178,3 +178,4 @@ icons128dir = ${datarootdir}/icons/hicolor/128x128/apps
 dist_icons128_DATA = src/ws/cockpit.png
 
 libexec_SCRIPTS += src/ws/cockpit-desktop
+libexec_SCRIPTS += src/ws/cockpit-auth-tailscale
